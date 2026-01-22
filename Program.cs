@@ -1,6 +1,7 @@
 ﻿using Microsoft.Extensions.Configuration;
 using Polly;
 using Polly.Retry;
+using Symplr.Ingest;
 using Symplr.PushContracts.Api;
 using Symplr.PushContracts.Data;
 using Symplr.PushContracts.Models;
@@ -31,81 +32,172 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 using var http = new HttpClient();
 var api = new SymplrApiClient(http, symplr);
 var repo = new FacilityContractRepository(sql.ConnectionString);
-
+var practitionerLocRepo = new PractitionerLocationAddressTypeRepository(sql.ConnectionString);
 // ------------- load data -------------
-logger.Info("Loading source data from SQL...");
-List<FacilityContract> rows;
+//logger.Info("Loading source data from SQL...");
+//List<FacilityContract> rows;
+//try
+//{
+//    rows = await repo.ReadAllFacilityContractAsync();
+//    logger.Info($"Loaded {rows.Count} record(s).");
+//}
+//catch (Exception ex)
+//{
+//    logger.Error($"Failed reading source table: {ex.Message}");
+//    return;
+//}
+
+//if (rows.Count == 0)
+//{
+//    logger.Warn("No rows to process. Exiting.");
+//    return;
+//}
+
+//// Optional quick test:
+//// rows = rows.Take(2).ToList();
+
+//// ------------- retry policy (no retry on 4xx) -------------
+//var postPolicy = BuildPostPolicy(logger);
+
+//// ------------- parallel processing -------------
+//var options = new ParallelOptions
+//{
+//    MaxDegreeOfParallelism = Math.Max(1, run.MaxConcurrency),
+//    CancellationToken = cts.Token
+//};
+
+//int total = rows.Count;
+//int processed = 0, okCount = 0, failCount = 0;
+
+//logger.Info($"Starting parallel push with MaxConcurrency={options.MaxDegreeOfParallelism} …");
+
+//await Parallel.ForEachAsync(rows, options, async (contract, ct) =>
+//{
+//    var id = contract.ContractId ?? "(null)";
+//    var ctx = new Context { ["contractID"] = id };
+
+//    var outcome = await postPolicy.ExecuteAndCaptureAsync(
+//        (context, token) => api.PostFacilityContractAsync(contract, token), // returns (ok, body, status)
+//        ctx,
+//        ct);
+
+//    if (outcome.Outcome == OutcomeType.Successful && outcome.Result.ok)
+//    {
+//        // Save success JSON
+//        var saved = await ResponseArchiver.SaveJsonAsync(successDir, id, outcome.Result.body, ct);
+//        logger.Info($"contractID={id} OK — saved {saved}");
+//        Interlocked.Increment(ref okCount);
+//    }
+//    else
+//    {
+//        // Final failure (includes 4xx with no retries)
+//        var status = outcome.Outcome == OutcomeType.Successful ? outcome.Result.status : 0;
+//        var rawMsg = outcome.FinalException?.Message ?? outcome.Result.body ?? "no body";
+//        var shortReason = ResponseArchiver.Sanitize(SummarizeForName(rawMsg));
+//        var prefix = $"{id}_{status}_{shortReason}";
+
+//        var saved = await ResponseArchiver.SaveJsonAsync(failureDir, prefix, rawMsg, ct);
+//        logger.Error($"contractID={id} FAILED (HTTP {status}) — saved {saved}");
+//        Interlocked.Increment(ref failCount);
+//    }
+
+//    var p = Interlocked.Increment(ref processed);
+//    if (p % 200 == 0)
+//        logger.Info($"Progress: {p}/{total} processed | OK={okCount} FAIL={failCount}");
+//});
+
+//logger.Info($"Done. Total={total}, OK={okCount}, Failed={failCount}");
+
+// ================ load put data =============
+logger.Info("Loading PUT source data from SQL...");
+List<PractitionerLocationAddressType> putRows;
+
 try
 {
-    rows = await repo.ReadAllFacilityContractAsync();
-    logger.Info($"Loaded {rows.Count} record(s).");
+    putRows = await practitionerLocRepo.ReadAllPRactitionerLocationTypeAsync();
+
 }
 catch (Exception ex)
 {
-    logger.Error($"Failed reading source table: {ex.Message}");
+    logger.Error($"Failed reading PUT source table: {ex.Message}");
     return;
 }
 
-if (rows.Count == 0)
+
+if (putRows.Count > 0)
 {
-    logger.Warn("No rows to process. Exiting.");
-    return;
-}
+    var putPolicy = BuildPutPolicy(logger);
+    int putProcessed = 0, putOkCount = 0, putFailCount = 0;
 
-// Optional quick test:
-// rows = rows.Take(2).ToList();
+    var item = putRows[0];
 
-// ------------- retry policy (no retry on 4xx) -------------
-var postPolicy = BuildPostPolicy(logger);
+    var id = item.PractitionerLocationRecID.ToString();
 
-// ------------- parallel processing -------------
-var options = new ParallelOptions
-{
-    MaxDegreeOfParallelism = Math.Max(1, run.MaxConcurrency),
-    CancellationToken = cts.Token
-};
+    string url = $"{symplr.BaseUrl.TrimEnd('/')}/api/practices/practitioner/location?id={id}";
 
-int total = rows.Count;
-int processed = 0, okCount = 0, failCount = 0;
+    var ctx = new Context { ["entityID"] = id };
 
-logger.Info($"Starting parallel push with MaxConcurrency={options.MaxDegreeOfParallelism} …");
-
-await Parallel.ForEachAsync(rows, options, async (contract, ct) =>
-{
-    var id = contract.ContractId ?? "(null)";
-    var ctx = new Context { ["contractID"] = id };
-
-    var outcome = await postPolicy.ExecuteAndCaptureAsync(
-        (context, token) => api.PostFacilityContractAsync(contract, token), // returns (ok, body, status)
+    var outcome = await putPolicy.ExecuteAndCaptureAsync(
+        (context, token) => api.PutAsync(url, item, token),
         ctx,
-        ct);
+        CancellationToken.None
+    );
 
     if (outcome.Outcome == OutcomeType.Successful && outcome.Result.ok)
     {
-        // Save success JSON
-        var saved = await ResponseArchiver.SaveJsonAsync(successDir, id, outcome.Result.body, ct);
-        logger.Info($"contractID={id} OK — saved {saved}");
-        Interlocked.Increment(ref okCount);
+        var saved = await ResponseArchiver.SaveJsonAsync(successDir, id, outcome.Result.body, CancellationToken.None);
+        logger.Info($"entityID={id} PUT OK — saved {saved}");
     }
     else
     {
-        // Final failure (includes 4xx with no retries)
         var status = outcome.Outcome == OutcomeType.Successful ? outcome.Result.status : 0;
         var rawMsg = outcome.FinalException?.Message ?? outcome.Result.body ?? "no body";
         var shortReason = ResponseArchiver.Sanitize(SummarizeForName(rawMsg));
         var prefix = $"{id}_{status}_{shortReason}";
 
-        var saved = await ResponseArchiver.SaveJsonAsync(failureDir, prefix, rawMsg, ct);
-        logger.Error($"contractID={id} FAILED (HTTP {status}) — saved {saved}");
-        Interlocked.Increment(ref failCount);
+        var saved = await ResponseArchiver.SaveJsonAsync(failureDir, prefix, rawMsg, CancellationToken.None);
+        logger.Error($"entityID={id} PUT FAILED (HTTP {status}) — saved {saved}");
     }
 
-    var p = Interlocked.Increment(ref processed);
-    if (p % 200 == 0)
-        logger.Info($"Progress: {p}/{total} processed | OK={okCount} FAIL={failCount}");
-});
+    //logger.Info($"Starting parallel PUT processing with MaxConcurrency={options.MaxDegreeOfParallelism} …");
 
-logger.Info($"Done. Total={total}, OK={okCount}, Failed={failCount}");
+    //await Parallel.ForEachAsync(putRows, options, async (item, ct) =>
+    //{
+    //    var id = item.PractitionerLocationRecID.ToString();
+    //    var ctx = new Context { ["entityID"] = id };
+
+    //    string url = $"{symplr.BaseUrl.TrimEnd('/')}/api/practices/practitioner/location?id={id}";
+
+    //    var outcome = await putPolicy.ExecuteAndCaptureAsync(
+    //        (context, token) => api.PutAsync(url, item, token),
+    //        ctx,
+    //        ct);
+
+    //    if (outcome.Outcome == OutcomeType.Successful && outcome.Result.ok)
+    //    {
+    //        var saved = await ResponseArchiver.SaveJsonAsync(successDir, id, outcome.Result.body, ct);
+    //        logger.Info($"entityID={id} PUT OK — saved {saved}");
+    //        Interlocked.Increment(ref putOkCount);
+    //    }
+    //    else
+    //    {
+    //        var status = outcome.Outcome == OutcomeType.Successful ? outcome.Result.status : 0;
+    //        var rawMsg = outcome.FinalException?.Message ?? outcome.Result.body ?? "no body";
+    //        var shortReason = ResponseArchiver.Sanitize(SummarizeForName(rawMsg));
+    //        var prefix = $"{id}_{status}_{shortReason}";
+
+    //        var saved = await ResponseArchiver.SaveJsonAsync(failureDir, prefix, rawMsg, ct);
+    //        logger.Error($"entityID={id} PUT FAILED (HTTP {status}) — saved {saved}");
+    //        Interlocked.Increment(ref putFailCount);
+    //    }
+
+    //    var p = Interlocked.Increment(ref putProcessed);
+    //    if (p % 200 == 0)
+    //        logger.Info($"PUT Progress: {p}/{putRows.Count} processed | OK={putOkCount} FAIL={putFailCount}");
+    //});
+
+    // logger.Info($"PUT Done. Total={putRows.Count}, OK={putOkCount}, Failed={putFailCount}");
+}
 
 // ================= helpers =================
 
@@ -127,6 +219,27 @@ static AsyncRetryPolicy<(bool ok, string body, int status)> BuildPostPolicy(Simp
                 var id = context.TryGetValue("contractID", out var v) ? v?.ToString() ?? "(null)" : "(unknown)";
                 var reason = Summ(outcome.Exception?.Message ?? outcome.Result.body);
                 logger.Warn($"contractID={id} retry {attempt + 1}/{totalTries} in {delay.TotalMilliseconds:N0} ms — {reason}");
+                return Task.CompletedTask;
+            });
+}
+
+static AsyncRetryPolicy<(bool ok, string body, int status)> BuildPutPolicy(SimpleFileLogger logger)
+{
+    const int totalTries = 3;
+    TimeSpan Delay() => TimeSpan.FromSeconds(2);
+
+    return Policy<(bool ok, string body, int status)>
+        .Handle<HttpRequestException>()
+        .Or<TaskCanceledException>(_ => true)
+        .OrResult(r => !r.ok && r.status >= 500)
+        .WaitAndRetryAsync(
+            retryCount: totalTries - 1,
+            sleepDurationProvider: _ => Delay(),
+            onRetryAsync: (outcome, delay, attempt, context) =>
+            {
+                var id = context.TryGetValue("entityID", out var v) ? v?.ToString() ?? "(null)" : "(unknown)";
+                var reason = Summ(outcome.Exception?.Message ?? outcome.Result.body);
+                logger.Warn($"entityID={id} retry {attempt + 1}/{totalTries} in {delay.TotalMilliseconds:N0} ms — {reason}");
                 return Task.CompletedTask;
             });
 }

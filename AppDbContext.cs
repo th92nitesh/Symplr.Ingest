@@ -30,7 +30,9 @@ namespace Symplr.PushContracts.Data
             e.Property(x => x.FACILITYID).HasColumnName("FACILITYID").HasMaxLength(100);
             e.Property(x => x.Notes).HasColumnName("Notes").HasMaxLength(50);
             e.Property(x => x.Archived).HasColumnName("Archived").HasMaxLength(50);
-            e.Property(x => x.EffectiveDate).HasColumnName("EffectiveDate");
+            e.Property(x => x.EffectiveDate).HasColumnName("EffectiveDate").HasConversion(
+            v => v.HasValue ? v.Value.ToString("yyyy-MM-dd") : null,  // Adjust format to your data
+            v => string.IsNullOrEmpty(v) ? (DateTime?)null : DateTime.Parse(v)); 
             e.Property(x => x.TerminationDate).HasColumnName("TerminationDate");
             e.Property(x => x.TerminationType).HasColumnName("TerminationType").HasMaxLength(50);
             e.Property(x => x.tablename).HasColumnName("tablename").HasMaxLength(17);
